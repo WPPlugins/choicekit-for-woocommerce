@@ -386,9 +386,8 @@ class ChoiceKit_Cart {
 
 			$parent['data']->set_price( 0 );
 			$parent['data']->set_virtual( true );
-			$quantity = max( 1, absint( $parent['quantity'] ) );
-			$groups   = array();
-			$subtotal = 0;
+			$groups = array();
+			$component_prices = array();
 
 			foreach ( $cart->get_cart() as $key => $item ) {
 				if ( empty( $item['choicekit_component'] ) || $parent_key !== $item['choicekit_parent_key'] || empty( $item['data'] ) ) {
@@ -398,7 +397,6 @@ class ChoiceKit_Cart {
 				$group_id = $item['choicekit_group_id'];
 				if ( ! isset( $groups[ $group_id ] ) ) {
 					$groups[ $group_id ] = array(
-						'subtotal' => 0,
 						'items'    => array(),
 						'type'     => $item['choicekit_group_discount_type'],
 						'amount'   => (float) $item['choicekit_group_discount_amount'],
@@ -407,23 +405,20 @@ class ChoiceKit_Cart {
 				}
 
 				$base = isset( $item['choicekit_base_price'] ) ? (float) $item['choicekit_base_price'] : (float) $item['data']->get_price();
-				$groups[ $group_id ]['items'][ $key ] = $base;
-				$groups[ $group_id ]['subtotal'] += $base * $quantity;
+				$groups[ $group_id ]['items'][ $key ] = max( 0, (int) round( wc_add_number_precision( $base ), 0, PHP_ROUND_HALF_UP ) );
 			}
 
 			foreach ( $groups as $group ) {
+				$group_subtotal = array_sum( $group['items'] );
 				$discount = count( $group['items'] ) >= $group['min_items'] ? ChoiceKit_Config::calculate_discount(
 					array(
 						'discount_type'   => $group['type'],
-						'discount_amount' => 'fixed' === $group['type'] ? $group['amount'] * $quantity : $group['amount'],
+						'discount_amount' => $group['amount'],
 					),
-					$group['subtotal']
+					wc_remove_number_precision( $group_subtotal )
 				) : 0;
-				$factor = $group['subtotal'] > 0 ? ( $group['subtotal'] - $discount ) / $group['subtotal'] : 1;
-				foreach ( $group['items'] as $key => $base ) {
-					$cart->cart_contents[ $key ]['data']->set_price( $base * $factor );
-					$subtotal += $base * $factor * $quantity;
-				}
+				$discount_cents = min( $group_subtotal, max( 0, (int) round( wc_add_number_precision( $discount ), 0, PHP_ROUND_HALF_UP ) ) );
+				$component_prices += $this->allocate_discount( $group['items'], $discount_cents );
 			}
 
 			if ( ! empty( $parent['choicekit_discount'] ) ) {
@@ -433,21 +428,39 @@ class ChoiceKit_Cart {
 				$config = ChoiceKit_Config::get_config( $parent['product_id'] );
 				$kit_discount = array( 'type' => $config['discount_type'], 'amount' => $config['discount_amount'] );
 			}
-			$discount     = ChoiceKit_Config::calculate_discount(
+			$subtotal = array_sum( $component_prices );
+			$discount = ChoiceKit_Config::calculate_discount(
 				array(
 					'discount_type'   => $kit_discount['type'],
-					'discount_amount' => 'fixed' === $kit_discount['type'] ? $kit_discount['amount'] * $quantity : $kit_discount['amount'],
+					'discount_amount' => $kit_discount['amount'],
 				),
-				$subtotal
+				wc_remove_number_precision( $subtotal )
 			);
-			$factor = $subtotal > 0 ? ( $subtotal - $discount ) / $subtotal : 1;
-			foreach ( $groups as $group ) {
-				foreach ( $group['items'] as $key => $base ) {
-					$item = $cart->cart_contents[ $key ];
-					$item['data']->set_price( (float) $item['data']->get_price() * $factor );
-				}
+			$discount_cents = min( $subtotal, max( 0, (int) round( wc_add_number_precision( $discount ), 0, PHP_ROUND_HALF_UP ) ) );
+			foreach ( $this->allocate_discount( $component_prices, $discount_cents ) as $key => $price_cents ) {
+				$cart->cart_contents[ $key ]['data']->set_price( wc_remove_number_precision( $price_cents ) );
 			}
 		}
+	}
+
+	/** Split a discount across component unit prices without creating fractional currency units. */
+	private function allocate_discount( $prices, $discount ) {
+		$remaining = min( array_sum( $prices ), max( 0, (int) $discount ) );
+		$remaining_subtotal = array_sum( $prices );
+		$positive_prices = array_filter( $prices );
+		$positive_keys = array_keys( $positive_prices );
+		$last_key = end( $positive_keys );
+		$allocated = $prices;
+
+		foreach ( $positive_prices as $key => $price ) {
+			$share = $key === $last_key ? $remaining : (int) floor( $remaining * $price / $remaining_subtotal );
+			$share = min( $price, $share );
+			$allocated[ $key ] = $price - $share;
+			$remaining -= $share;
+			$remaining_subtotal -= $price;
+		}
+
+		return $allocated;
 	}
 
 	/** Keep the quantity of every component equal to its parent. */

@@ -4,7 +4,7 @@ Tags: woocommerce, product kits, product bundles, mix and match
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -57,6 +57,12 @@ WooCommerce calculates them on the selected product lines. The kit container is 
 Coupons for selected products work normally. Product coupons targeting the kit can also apply to selected products when the option is enabled for that kit. Coupon behavior from third-party extensions should be tested on the store where it will be used.
 
 == Changelog ==
+
+= 1.0.2 =
+
+* Allocate kit discounts in currency units so small prices and zero-decimal currencies reconcile across selected items, cart totals, and orders.
+* Verify Cart Block quantity updates and removal through the WooCommerce Store API.
+* Test current WordPress and WooCommerce versions, and require the financial and cart checks before WordPress.org deployment.
 
 = 1.0.1 =
 

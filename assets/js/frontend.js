@@ -23,9 +23,39 @@
 		return decoder.value;
 	}
 
+	function minorUnitFactor() {
+		var data = window.ChoiceKitData && window.ChoiceKitData.currency ? window.ChoiceKitData.currency : {};
+		var decimals = parseInt( data.format_num_decimals, 10 );
+		return Math.pow( 10, isNaN( decimals ) ? 2 : decimals );
+	}
+
+	function toMinorUnits( amount, factor ) {
+		return Math.max( 0, Math.round( ( amount + Number.EPSILON ) * factor ) );
+	}
+
+	function allocateDiscount( components, discount ) {
+		var remaining = Math.min( components.reduce( function( sum, component ) {
+			return sum + component.priceCents;
+		}, 0 ), Math.max( 0, discount ) );
+		var remainingSubtotal = components.reduce( function( sum, component ) {
+			return sum + component.priceCents;
+		}, 0 );
+		var positive = components.filter( function( component ) { return component.priceCents > 0; } );
+
+		positive.forEach( function( component, index ) {
+			var price = component.priceCents;
+			var share = index === positive.length - 1 ? remaining : Math.floor( remaining * price / remainingSubtotal );
+			share = Math.min( price, share );
+			component.priceCents -= share;
+			remaining -= share;
+			remainingSubtotal -= price;
+		} );
+	}
+
 	function updateBuilder( $builder ) {
 		var payload = { groups: [] };
-		var basePrice = parseFloat( $builder.data( 'base-price' ) ) || 0;
+		var factor = minorUnitFactor();
+		var basePrice = toMinorUnits( parseFloat( $builder.data( 'base-price' ) ) || 0, factor );
 		var componentTotal = 0;
 		var components = [];
 		var selectedCount = 0;
@@ -47,26 +77,25 @@
 			$group.find( 'input:checked' ).each( function() {
 				var $option = $( this ).closest( '.choicekit-option' );
 				selected.push( parseInt( $( this ).val(), 10 ) );
-				var price = parseFloat( $option.data( 'price' ) ) || 0;
+				var price = toMinorUnits( parseFloat( $option.data( 'price' ) ) || 0, factor );
 				groupTotal += price;
 				groupComponents.push( {
 					$option: $option,
-					originalPrice: price,
-					price: price,
+					originalCents: price,
+					priceCents: price,
 					ratio: parseFloat( $option.data( 'display-ratio' ) ) || 1
 				} );
 			} );
 
 			if ( selected.length >= groupDiscountMinItems && 'percent' === groupDiscountType ) {
-				groupDiscount = groupTotal * Math.min( 100, groupDiscountAmount ) / 100;
+				groupDiscount = Math.round( groupTotal * Math.min( 100, groupDiscountAmount ) / 100 );
 			} else if ( selected.length >= groupDiscountMinItems && 'fixed' === groupDiscountType ) {
-				groupDiscount = groupDiscountAmount;
+				groupDiscount = toMinorUnits( groupDiscountAmount, factor );
 			}
 
 			groupDiscount = Math.min( groupTotal, Math.max( 0, groupDiscount ) );
-			var groupFactor = groupTotal > 0 ? ( groupTotal - groupDiscount ) / groupTotal : 1;
+			allocateDiscount( groupComponents, groupDiscount );
 			groupComponents.forEach( function( component ) {
-				component.price *= groupFactor;
 				components.push( component );
 			} );
 			selectedCount += selected.length;
@@ -89,26 +118,28 @@
 		var discount = 0;
 
 		if ( valid && selectedCount > 0 && 'percent' === discountType ) {
-			discount = componentTotal * Math.min( 100, discountAmount ) / 100;
+			discount = Math.round( componentTotal * Math.min( 100, discountAmount ) / 100 );
 		} else if ( valid && selectedCount > 0 && 'fixed' === discountType ) {
-			discount = discountAmount;
+			discount = toMinorUnits( discountAmount, factor );
 		}
 
 		discount = Math.min( componentTotal, Math.max( 0, discount ) );
+		allocateDiscount( components, discount );
 
-		var kitFactor = componentTotal > 0 ? ( componentTotal - discount ) / componentTotal : 1;
 		var originalTotal = basePrice;
 		var displayedTotal = components.reduce( function( total, component ) {
-			var originalDisplay = displayPrice( component.originalPrice * component.ratio );
-			var discountedDisplay = displayPrice( component.price * kitFactor * component.ratio );
+			var originalDisplayCents = toMinorUnits( component.originalCents * component.ratio / factor, factor );
+			var discountedDisplayCents = toMinorUnits( component.priceCents * component.ratio / factor, factor );
+			var originalDisplay = displayPrice( originalDisplayCents / factor );
+			var discountedDisplay = displayPrice( discountedDisplayCents / factor );
 			var $price = component.$option.find( '.choicekit-option-price' );
-			originalTotal += component.originalPrice * component.ratio;
+			originalTotal += originalDisplayCents;
 			if ( originalDisplay !== discountedDisplay ) {
 				$price.empty().append( $( '<del/>' ).text( originalDisplay ), $( '<ins/>' ).text( discountedDisplay ) );
 			} else {
 				$price.text( discountedDisplay );
 			}
-			return total + component.price * kitFactor * component.ratio;
+			return total + discountedDisplayCents;
 		}, basePrice );
 		$builder.find( '.choicekit-option' ).not( '.choicekit-option-selected' ).each( function() {
 			var $option = $( this );
@@ -116,8 +147,8 @@
 			var ratio = parseFloat( $option.data( 'display-ratio' ) ) || 1;
 			$option.find( '.choicekit-option-price' ).text( displayPrice( price * ratio ) );
 		} );
-		var originalDisplayTotal = displayPrice( originalTotal );
-		var discountedDisplayTotal = displayPrice( displayedTotal );
+		var originalDisplayTotal = displayPrice( originalTotal / factor );
+		var discountedDisplayTotal = displayPrice( displayedTotal / factor );
 		var $total = $builder.find( '.choicekit-total' );
 		if ( originalDisplayTotal !== discountedDisplayTotal ) {
 			$total.empty().append( $( '<del/>' ).text( originalDisplayTotal ), $( '<ins/>' ).text( discountedDisplayTotal ) );
